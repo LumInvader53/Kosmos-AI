@@ -33,6 +33,7 @@ ALLOWED_ACTIONS = {"rename", "move", "needs_review"}  # No delete, on purpose.
 ILLEGAL_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 MAX_NAME_LEN = 120
 BATCH_SIZE = 100
+LAST_AI_TIME = {"seconds": 0.0}  # Time spent waiting for the AI.
 LAST_MASK_REPORT = {}  # What was masked in the last run, e.g. {"PERSON": 2}.
 
 SYSTEM_PROMPT = """You are a file organizing assistant.
@@ -229,8 +230,8 @@ def call_ai(system_prompt, user_message):
         model = os.environ.get("AI_MODEL", "claude-haiku-5-5")
         body = {
             "model": model,
-            "max_tokens": 8000,
-            "temperature": 0,
+            "max_tokens": 16000,  # Room for thinking and the answer.
+            "output_config": {"effort": "low"},
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_message}],
         }
@@ -239,14 +240,34 @@ def call_ai(system_prompt, user_message):
             "https://api.anthropic.com/v1/messages", headers, body
         )
         try:
-            return reply["content"][0]["text"]
-        except (KeyError, IndexError):
+            # A thinking block may come first, so pick the text blocks.
+            return "".join(
+                b["text"] for b in reply["content"] if b["type"] == "text"
+            )
+        except (KeyError, TypeError):
             raise RuntimeError(
                 f"Unexpected Claude reply: {str(reply)[:300]}"
             ) from None
     raise RuntimeError(
         f"Unknown AI_PROVIDER {provider!r}. Use gemini or claude."
     )
+
+
+def timed_call(system_prompt, user_message):
+    """Calls the AI and adds the waiting time to LAST_AI_TIME.
+
+    Args:
+        system_prompt: The fixed safety instructions.
+        user_message: The request and file list for this batch.
+
+    Returns:
+        The AI's reply as text.
+    """
+    start = time.perf_counter()
+    try:
+        return call_ai(system_prompt, user_message)
+    finally:
+        LAST_AI_TIME["seconds"] += time.perf_counter() - start
 
 
 def parse_json(text):
@@ -413,6 +434,7 @@ def suggest(user_request, use_mock=False, extra_names=None):
     root, masked_paths, lookup, masked_request, sanitizer = prepare(
         user_request, extra_names
     )
+    LAST_AI_TIME["seconds"] = 0.0
     results, problems = [], []
     targets = set()  # Shared, so clashes between batches are caught.
     for i in range(0, len(masked_paths), BATCH_SIZE):
@@ -421,11 +443,11 @@ def suggest(user_request, use_mock=False, extra_names=None):
             data = mock_ai(batch)
         else:
             message = build_user_message(masked_request, batch)
-            reply = call_ai(SYSTEM_PROMPT, message)
+            reply = timed_call(SYSTEM_PROMPT, message)
             try:
                 data = parse_json(reply)
             except json.JSONDecodeError:
-                reply = call_ai(SYSTEM_PROMPT, message)  # One retry.
+                reply = timed_call(SYSTEM_PROMPT, message)  # One retry.
                 data = parse_json(reply)
         clean, batch_problems = validate(
             data, batch, masked_paths, targets,

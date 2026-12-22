@@ -10,6 +10,7 @@ Usage:
 Keep it in the same folder as scan_folder.py, suggest.py and sanitize.py.
 """
 
+import os
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -19,6 +20,11 @@ import suggest
 from sanitize import split_names
 
 DEFAULT_REQUEST = "Organize these files by topic and rename them clearly."
+# Provider: (default model, environment variable for the key).
+PROVIDERS = {
+    "gemini": ("gemini-3.8-flash", "GEMINI_API_KEY"),
+    "claude": ("claude-haiku-5-5", "ANTHROPIC_API_KEY"),
+}
 COLUMNS = (
     ("action", "Action", 110),
     ("file", "Current", 280),
@@ -39,6 +45,9 @@ class App(tk.Tk):
         self.use_mock = tk.BooleanVar(value=True)
         self.status = tk.StringVar(value="Choose a folder to start.")
         self.cancel = threading.Event()
+        self.provider = tk.StringVar(value="gemini")
+        self.model = tk.StringVar(value=PROVIDERS["gemini"][0])
+        self.api_key = tk.StringVar()
         self._build()
 
     def _build(self):
@@ -64,6 +73,24 @@ class App(tk.Tk):
         ).pack(anchor="w")
         self.names_box = ttk.Entry(names)
         self.names_box.pack(fill="x", pady=4)
+
+        ai = ttk.Frame(self, padding=(10, 0))
+        ai.pack(fill="x")
+        ttk.Label(ai, text="AI:").pack(side="left")
+        choice = ttk.Combobox(
+            ai, textvariable=self.provider, values=list(PROVIDERS),
+            state="readonly", width=8,
+        )
+        choice.pack(side="left", padx=(4, 12))
+        choice.bind("<<ComboboxSelected>>", self.change_provider)
+        ttk.Label(ai, text="Model:").pack(side="left")
+        ttk.Entry(ai, textvariable=self.model, width=24).pack(
+            side="left", padx=(4, 12)
+        )
+        ttk.Label(ai, text="Your API key (not saved):").pack(side="left")
+        ttk.Entry(ai, textvariable=self.api_key, show="*").pack(
+            side="left", fill="x", expand=True, padx=4
+        )
 
         row = ttk.Frame(self, padding=10)
         row.pack(fill="x")
@@ -98,12 +125,31 @@ class App(tk.Tk):
             self.folder.set(folder)
             self.status.set("Ready. Nothing will be changed on disk.")
 
+    def change_provider(self, _event=None):
+        """Fills in the default model and clears the other service's key."""
+        self.model.set(PROVIDERS[self.provider.get()][0])
+        self.api_key.set("")
+
+    def apply_ai_settings(self):
+        """Hands the AI settings to suggest.py for this run of the app.
+
+        They are kept in memory only. A blank key box leaves any key already
+        set as an environment variable in place.
+        """
+        provider = self.provider.get()
+        os.environ["AI_PROVIDER"] = provider
+        os.environ["AI_MODEL"] = self.model.get().strip()
+        key = self.api_key.get().strip()
+        if key:
+            os.environ[PROVIDERS[provider][1]] = key
+
     def start(self):
         """Starts a scan and suggestion run in a background thread."""
         if not self.folder.get():
             messagebox.showinfo("Choose a folder", "Choose a folder first.")
             return
         self.cancel.clear()
+        self.apply_ai_settings()
         self.go.state(["disabled"])
         self.table.delete(*self.table.get_children())
         self.bar.start(12)
@@ -144,7 +190,7 @@ class App(tk.Tk):
             )
             if self.cancel.is_set():
                 return self.done("Cancelled.")
-            self.after(0, self.show, changes, problems)
+            self.after(0, self.show, changes, problems, mock)
         except Exception as e:  # Show any error instead of crashing.
             self.done(f"Error: {e}")
 
@@ -174,12 +220,13 @@ class App(tk.Tk):
         self.go.state(["!disabled"])
         self.status.set(text)
 
-    def show(self, changes, problems):
+    def show(self, changes, problems, mock):
         """Fills the table with the suggested changes.
 
         Args:
             changes: The validated changes from suggest.suggest().
             problems: The problems the validator caught.
+            mock: True if the sample answer was used.
         """
         for c in changes:
             tag = ("review",) if c["action"] == "needs_review" else ()
@@ -190,9 +237,14 @@ class App(tk.Tk):
             )
         n_review = sum(c["action"] == "needs_review" for c in changes)
         hidden = suggest.LAST_MASK_REPORT or "nothing"
+        if mock:
+            timing = "Sample answer, no AI call. "
+        else:
+            timing = f"AI response time: {suggest.LAST_AI_TIME['seconds']:.1f} s. "
         self._finish(
             f"{len(changes)} files covered, {n_review} need review, "
             f"{len(problems)} checks caught problems. "
+            f"{timing}"
             f"Hidden before sending: {hidden}. "
             "Nothing was changed on disk."
         )
