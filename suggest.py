@@ -267,14 +267,15 @@ def parse_json(text):
     return json.loads(text)
 
 
-def _check_target(source, target, seen_targets, existing):
+def _check_target(source, target, seen_targets, existing, key):
     """Checks one rename or move target.
 
     Args:
         source: The current relative path.
         target: The proposed relative path.
-        seen_targets: Lowercase targets already given to other files.
-        existing: Lowercase paths that already exist in the folder.
+        seen_targets: Keys of targets already given to other files.
+        existing: Keys of paths that already exist in the folder.
+        key: Turns a path into the form used for comparing.
 
     Returns:
         A short problem description, or None if the target is safe.
@@ -289,19 +290,23 @@ def _check_target(source, target, seen_targets, existing):
         return "name too long"
     if Path(target).suffix.lower() != Path(source).suffix.lower():
         return "file extension changed"
-    if target.lower() in seen_targets:
+    if key(target) in seen_targets:
         return "two files would get the same name"
-    if target.lower() in existing and target != source:
+    if key(target) in existing and target != source:
         return "would overwrite an existing file"
     return None
 
 
-def validate(data, scanned_paths):
+def validate(data, scanned_paths, all_paths=None, seen_targets=None,
+             key=str.lower):
     """Checks the AI answer. Anything unsafe becomes needs_review.
 
     Args:
         data: The parsed JSON from the AI.
         scanned_paths: The relative paths that were sent to the AI.
+        all_paths: Every path in the folder, across all batches.
+        seen_targets: Set of target keys shared between batches.
+        key: Turns a path into the form used for comparing.
 
     Returns:
         A tuple of (clean_changes, problems). Every scanned file appears
@@ -312,8 +317,10 @@ def validate(data, scanned_paths):
 
     problems, clean = [], []
     scanned = set(scanned_paths)
-    existing = {p.lower() for p in scanned}
-    seen_sources, seen_targets = set(), set()
+    existing = {key(p) for p in (all_paths or scanned_paths)}
+    seen_sources = set()
+    if seen_targets is None:
+        seen_targets = set()
 
     for change in data["changes"]:
         source = change.get("file", "")
@@ -344,7 +351,7 @@ def validate(data, scanned_paths):
             })
             continue
 
-        problem = _check_target(source, target, seen_targets, existing)
+        problem = _check_target(source, target, seen_targets, existing, key)
         if problem:
             problems.append(f"{source!r}: {problem}; sent to review.")
             clean.append({
@@ -352,7 +359,7 @@ def validate(data, scanned_paths):
                 "reason": f"Check failed: {problem}",
             })
             continue
-        seen_targets.add(target.lower())
+        seen_targets.add(key(target))
         clean.append({
             "file": source, "action": action, "to": target, "reason": reason,
         })
@@ -407,6 +414,7 @@ def suggest(user_request, use_mock=False, extra_names=None):
         user_request, extra_names
     )
     results, problems = [], []
+    targets = set()  # Shared, so clashes between batches are caught.
     for i in range(0, len(masked_paths), BATCH_SIZE):
         batch = masked_paths[i:i + BATCH_SIZE]
         if use_mock:
@@ -419,7 +427,10 @@ def suggest(user_request, use_mock=False, extra_names=None):
             except json.JSONDecodeError:
                 reply = call_ai(SYSTEM_PROMPT, message)  # One retry.
                 data = parse_json(reply)
-        clean, batch_problems = validate(data, batch)
+        clean, batch_problems = validate(
+            data, batch, masked_paths, targets,
+            key=lambda p: sanitizer.restore(p).lower(),
+        )
         for change in clean:  # Put the real names back, locally.
             change["file"] = lookup.get(change["file"], change["file"])
             change["to"] = sanitizer.restore(change["to"])

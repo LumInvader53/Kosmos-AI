@@ -78,7 +78,7 @@ def scan(root_folder, on_progress=None):
                 on_progress(count)
             modified = datetime.fromtimestamp(stat.st_mtime)
             yield {
-                "path": str(full.relative_to(root)),
+                "path": full.relative_to(root).as_posix(),
                 "name": name,
                 "ext": full.suffix.lower(),
                 "size": stat.st_size,
