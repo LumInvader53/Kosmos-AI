@@ -70,7 +70,7 @@ def load_files(db_path="file_index.db"):
     con = sqlite3.connect(db_path)
     row = con.execute("SELECT root FROM files LIMIT 1").fetchone()
     if not row:
-        sys.exit("The index is empty. Run scan_folder.py first.")
+        raise RuntimeError("No files found. Scan a folder with files first.")
     root = row[0]
     rows = con.execute(
         "SELECT path FROM files WHERE root = ? ORDER BY path", (root,)

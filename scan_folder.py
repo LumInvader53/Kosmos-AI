@@ -89,7 +89,7 @@ def scan(root_folder, on_progress=None):
 def save_index(root_folder, files, db_path="file_index.db"):
     """Saves the scan result to a SQLite database.
 
-    Old rows for the same root folder are replaced.
+    The index holds one folder only: all old rows are replaced.
 
     Args:
         root_folder: Path of the scanned folder.
@@ -103,7 +103,7 @@ def save_index(root_folder, files, db_path="file_index.db"):
         "modified TEXT, PRIMARY KEY (root, path))"
     )
     root = str(Path(root_folder).resolve())
-    con.execute("DELETE FROM files WHERE root = ?", (root,))
+    con.execute("DELETE FROM files")  # Keep only the latest scan.
     con.executemany(
         "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?)",
         [
