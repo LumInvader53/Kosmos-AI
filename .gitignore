@@ -1,2 +1,18 @@
+# Local data
 file_index.db
+sensitive_names.txt
+
+# Secrets
+.env
+
+# Python
+__pycache__/
+.venv/
+
+# Tests and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# VS Code Code Runner
 tempCodeRunnerFile.py

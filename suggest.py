@@ -408,7 +408,7 @@ def prepare(user_request, extra_names=None):
     """
     root, paths = load_files()
     sanitizer = Sanitizer(extra_names=extra_names)
-    masked_paths = [sanitizer.mask(p) for p in paths]
+    masked_paths = [sanitizer.mask_path(p) for p in paths]
     lookup = dict(zip(masked_paths, paths))
     masked_request = sanitizer.mask(user_request)
     LAST_MASK_REPORT.clear()

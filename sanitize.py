@@ -13,8 +13,9 @@ anything not in the names list. Always check the payload preview
 import re
 from pathlib import Path
 
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
-LONG_NUM = re.compile(r"\d{6,}")
+EMAIL = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+LONG_NUM = r"\d{6,}"
+MAX_EXT_LEN = 8
 
 
 class Sanitizer:
@@ -41,10 +42,24 @@ class Sanitizer:
         all_names = set(self._load_names(names_file)) | set(typed)
         # Longest first, so "Juan Dela Cruz" is matched before "Juan".
         self.names = sorted(all_names, key=len, reverse=True)
-        self._name_re = None
+        self._pattern = self._build_pattern()
+
+    def _build_pattern(self):
+        """Builds one pattern that finds names, emails and long numbers.
+
+        Everything is found in a single pass, and names come first. That way
+        an email can never swallow part of a name that sits next to it.
+
+        Returns:
+            The compiled pattern. Its group names are PERSON, EMAIL and NUM.
+        """
+        parts = []
         if self.names:
-            pattern = "|".join(re.escape(n) for n in self.names)
-            self._name_re = re.compile(pattern, re.IGNORECASE)
+            names = "|".join(re.escape(n) for n in self.names)
+            parts.append(f"(?P<PERSON>(?i:{names}))")
+        parts.append(f"(?P<EMAIL>{EMAIL})")
+        parts.append(f"(?P<NUM>{LONG_NUM})")
+        return re.compile("|".join(parts))
 
     @staticmethod
     def _load_names(path):
@@ -86,17 +101,31 @@ class Sanitizer:
         """Replaces sensitive parts of text with placeholders.
 
         Args:
-            text: A file path, a user request or any other string.
+            text: A user request or any other string.
 
         Returns:
             The text with emails, listed names and long numbers replaced.
         """
-        text = EMAIL.sub(lambda m: self._placeholder("EMAIL", m[0]), text)
-        if self._name_re:
-            text = self._name_re.sub(
-                lambda m: self._placeholder("PERSON", m[0]), text
-            )
-        return LONG_NUM.sub(lambda m: self._placeholder("NUM", m[0]), text)
+        return self._pattern.sub(
+            lambda m: self._placeholder(m.lastgroup, m[0]), text
+        )
+
+    def mask_path(self, path):
+        """Masks a file path but leaves its extension readable.
+
+        The AI needs the extension (.pdf, .docx) to judge a file, and an
+        email at the end of a name would otherwise swallow it.
+
+        Args:
+            path: A relative file path.
+
+        Returns:
+            The path with sensitive parts replaced and the extension kept.
+        """
+        stem, dot, ext = path.rpartition(".")
+        if dot and ext.isalnum() and len(ext) <= MAX_EXT_LEN:
+            return self.mask(stem) + dot + ext
+        return self.mask(path)
 
     def restore(self, text):
         """Puts the original text back in place of the placeholders.

@@ -248,7 +248,9 @@ def prepare(request, extra_names=None):
     root, rows = load_index()
     candidates = pick_candidates(rows, request)
     sanitizer = Sanitizer(extra_names=extra_names)
-    masked = [{**r, "path": sanitizer.mask(r["path"])} for r in candidates]
+    masked = [
+        {**r, "path": sanitizer.mask_path(r["path"])} for r in candidates
+    ]
     lookup = {m["path"]: r["path"] for m, r in zip(masked, candidates)}
     return (root, len(rows), masked, lookup, sanitizer.mask(request),
             sanitizer)
