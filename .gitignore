@@ -16,3 +16,8 @@ htmlcov/
 
 # VS Code Code Runner
 tempCodeRunnerFile.py
+
+# Added for the sorting window
+settings.json
+.organizer_logs/
+*_organized_*/
