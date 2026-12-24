@@ -134,6 +134,8 @@ class App(tk.Tk):
             value=saved["mode"] if saved["mode"] in apply.MODES else "copy"
         )
         self.status = tk.StringVar(value="Choose a folder to start.")
+        self.elapsed_text = tk.StringVar(value="")
+        self.run_started = 0.0
         self.cancel = threading.Event()
         self.busy = False
         self.rows = []
@@ -183,8 +185,12 @@ class App(tk.Tk):
         self.banner = tk.Label(self, anchor="w", padx=14, pady=6)
         self.banner.pack(fill="x", padx=14, pady=(4, 6))
 
-        ttk.Label(self, textvariable=self.status, padding=(14, 6),
-                  wraplength=1000).pack(side="bottom", fill="x")
+        foot = ttk.Frame(self)
+        foot.pack(side="bottom", fill="x")
+        ttk.Label(foot, textvariable=self.elapsed_text, style="Sub.TLabel",
+                  padding=(0, 6, 14, 6)).pack(side="right")
+        ttk.Label(foot, textvariable=self.status, padding=(14, 6),
+                  wraplength=900).pack(side="left", fill="x", expand=True)
         self.bar = ttk.Progressbar(self, mode="indeterminate")
         self.bar.pack(side="bottom", fill="x", padx=14, pady=(8, 0))
         self._build_shared()
@@ -531,10 +537,34 @@ class App(tk.Tk):
         for button in (self.go, self.find_go):
             button.state(state)
         if busy:
+            self.run_started = time.perf_counter()
+            self.bar.configure(mode="indeterminate", value=0)
             self.bar.start(12)
+            self._tick()
         else:
             self.bar.stop()
+            self.bar.configure(mode="determinate", maximum=100, value=0)
+            self.elapsed_text.set("")
         self._update_counts()
+
+    def _tick(self):
+        """Shows how long the current run has been going, every second."""
+        if not self.busy:
+            return
+        seconds = int(time.perf_counter() - self.run_started)
+        self.elapsed_text.set(f"Running {seconds // 60}:{seconds % 60:02d}")
+        self.after(1000, self._tick)
+
+    def _bar_progress(self, done, total):
+        """Switches the bar to a real progress bar.
+
+        Args:
+            done: Files checked so far.
+            total: All files to check.
+        """
+        self.bar.stop()
+        self.bar.configure(mode="determinate", maximum=max(total, 1),
+                           value=done)
 
     def _begin(self):
         """Gets the window ready for a background run.
@@ -642,46 +672,104 @@ class App(tk.Tk):
             files = self._scan(folder)
             if files is None:
                 return self.done("Cancelled.")
-            step = "Using the sample answer..." if mock else "Asking the AI..."
-            self.say(f"Found {len(files)} files. {step}")
+            total = len(files)
+            batches = max(-(-total // suggest.BATCH_SIZE), 1)
+            step = "sample answer" if mock else "the AI"
+            self.after(0, self._bar_progress, 0, total)
+            self.say(f"Found {total} files. Asking {step} for batch 1 of "
+                     f"{batches}..." if not mock else
+                     f"Found {total} files. Using the sample answer, "
+                     f"batch 1 of {batches}...")
             root, changes, problems = suggest.suggest(
-                request, use_mock=mock, extra_names=hidden
+                request, use_mock=mock, extra_names=hidden,
+                on_batch=lambda *args: self.after(0, self.add_batch, *args),
+                should_cancel=self.cancel.is_set,
             )
-            if self.cancel.is_set():
-                return self.done("Cancelled.")
-            self.after(0, self.show, root, changes, problems, mock)
+            if self.cancel.is_set() and not changes:
+                return self.done("Cancelled. Nothing was checked.")
+            self.after(0, self.show, root, changes, problems, mock,
+                       self.cancel.is_set())
         except Exception as e:  # Show any error instead of crashing.
             self.done(f"Error: {e}")
 
-    def show(self, root, changes, problems, mock):
-        """Fills the review table with the suggested changes.
+    @staticmethod
+    def _make_row(change):
+        """Builds a table row from one suggested change.
+
+        Args:
+            change: A dict from suggest.suggest().
+
+        Returns:
+            A row dict used by the review table.
+        """
+        return {
+            "file": change["file"], "action": change["action"],
+            "to": change["to"], "reason": change["reason"],
+            "checked": change["action"] in apply.APPLY_ACTIONS
+            and change["to"] != change["file"],
+            "result": "", "state": "",
+        }
+
+    def add_batch(self, done, total, number, count, changes):
+        """Adds one finished batch to the table while the run continues.
+
+        Args:
+            done: Files checked so far.
+            total: All files to check.
+            number: This batch's number.
+            count: How many batches there are.
+            changes: The checked suggestions for this batch.
+        """
+        self._bar_progress(done, total)
+        first_new = len(self.rows)
+        for change in sorted(
+                changes,
+                key=lambda c: (c["action"] == "needs_review",
+                               c["file"].lower())):
+            row = self._make_row(change)
+            self.rows.append(row)
+            self.table.insert(
+                "", "end", iid=str(len(self.rows) - 1),
+                values=self._values(row), tags=self._tags(row),
+            )
+        if len(self.rows) > first_new:
+            self.table.see(str(first_new))  # Show where the new rows start.
+        percent = done * 100 // max(total, 1)
+        text = (f"Batch {number} of {count} done: {done} of {total} files "
+                f"checked ({percent}%).")
+        if number < count and not self.cancel.is_set():
+            text += f" Asking for batch {number + 1}..."
+        self.status.set(text)
+
+    def show(self, root, changes, problems, mock, cancelled=False):
+        """Shows the final review table once all batches are done.
 
         Args:
             root: The scanned folder, which the changes refer to.
             changes: The validated changes from suggest.suggest().
             problems: The problems the validator caught.
             mock: True if the sample answer was used.
+            cancelled: True if the run was stopped before every batch.
         """
         self.result_root = root
+        self.table.delete(*self.table.get_children())
         ordered = sorted(
             changes,
             key=lambda c: (c["action"] == "needs_review", c["file"].lower()),
         )
-        self.rows = [{
-            "file": c["file"], "action": c["action"], "to": c["to"],
-            "reason": c["reason"],
-            "checked": c["action"] in apply.APPLY_ACTIONS
-            and c["to"] != c["file"],
-            "result": "", "state": "",
-        } for c in ordered]
+        self.rows = [self._make_row(c) for c in ordered]
         for index, row in enumerate(self.rows):
             self.table.insert("", "end", iid=str(index),
                               values=self._values(row), tags=self._tags(row))
         n_review = sum(r["action"] == "needs_review" for r in self.rows)
         hidden = suggest.LAST_MASK_REPORT or "nothing"
+        stopped = ""
+        if cancelled:
+            stopped = ("Stopped early: only the batches already finished "
+                       "are shown. ")
         self._finish(
-            f"{len(self.rows)} files checked, {n_review} need your decision, "
-            f"{len(problems)} unsafe suggestions were blocked. "
+            f"{stopped}{len(self.rows)} files checked, {n_review} need your "
+            f"decision, {len(problems)} unsafe suggestions were blocked. "
             f"{self._timing(mock)}Hidden before sending: {hidden}. "
             "Nothing has been changed yet."
         )

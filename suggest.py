@@ -416,17 +416,25 @@ def prepare(user_request, extra_names=None):
     return root, masked_paths, lookup, masked_request, sanitizer
 
 
-def suggest(user_request, use_mock=False, extra_names=None):
+def suggest(user_request, use_mock=False, extra_names=None, on_batch=None,
+            should_cancel=None):
     """Gets validated suggestions for the indexed folder.
 
     Args:
         user_request: What the user asked for.
         use_mock: If True, use the built-in sample answer instead of an AI.
         extra_names: Names typed by the user, to hide from the AI.
+        on_batch: Optional function called after each batch as
+            on_batch(done, total, batch_number, batch_count, changes).
+            done and total count files, and changes are the checked
+            suggestions of that batch, with the real names restored.
+        should_cancel: Optional function that returns True to stop before
+            the next batch.
 
     Returns:
         A tuple of (root folder, changes, problems). The changes use the
-        real names again, and nothing on disk has been touched.
+        real names again, and nothing on disk has been touched. If the run
+        was cancelled, only the batches already finished are included.
 
     Raises:
         RuntimeError: If the AI settings are missing or the call fails.
@@ -437,7 +445,10 @@ def suggest(user_request, use_mock=False, extra_names=None):
     LAST_AI_TIME["seconds"] = 0.0
     results, problems = [], []
     targets = set()  # Shared, so clashes between batches are caught.
+    batch_count = -(-len(masked_paths) // BATCH_SIZE)
     for i in range(0, len(masked_paths), BATCH_SIZE):
+        if should_cancel and should_cancel():
+            break
         batch = masked_paths[i:i + BATCH_SIZE]
         if use_mock:
             data = mock_ai(batch)
@@ -459,6 +470,11 @@ def suggest(user_request, use_mock=False, extra_names=None):
             change["reason"] = sanitizer.restore(change["reason"])
         results += clean
         problems += [sanitizer.restore(p) for p in batch_problems]
+        if on_batch:
+            on_batch(
+                min(i + BATCH_SIZE, len(masked_paths)), len(masked_paths),
+                i // BATCH_SIZE + 1, batch_count, clean,
+            )
     return root, results, problems
 
 
